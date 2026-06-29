@@ -1,0 +1,13 @@
+# Poker strategy simulator — dependencies
+#
+# NONE. This project uses the Python STANDARD LIBRARY ONLY (random, itertools,
+# collections, math, json, argparse, dataclasses, sys, os, time). There is nothing
+# to pip install.
+#
+# Pinned runtime:
+#   Python 3.10.x   (developed/verified on 3.10.11)
+#
+# Any third-party package added in the future MUST be pinned here, e.g.:
+#   numpy==1.26.4
+#
+# See REBUILD.md for the full reproduction procedure.
