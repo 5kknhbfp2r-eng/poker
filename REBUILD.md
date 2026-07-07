@@ -8,10 +8,13 @@ Monte-Carlo caches, which the code regenerates deterministically from fixed seed
 ## 0. Prerequisites
 - **Python 3.10.x** (developed/verified on **3.10.11**, Windows). Any 3.10.x should match within
   the self-test tolerances; other minor versions may shift Monte-Carlo floats slightly (see §5).
-- **No third-party packages** — standard library only. `requirements.txt` documents this
-  (nothing to `pip install`).
-- **No credentials / env vars / external services.** Nothing to configure. (If a future change
-  ever adds an API, document the key file + env var here and add it to `.gitignore`.)
+- **No third-party packages** — standard library only (incl. `urllib` for the Slumbot client).
+  `requirements.txt` documents this (nothing to `pip install`).
+- **CORE SIM (poker_sim/engine/tourney_engine/hero/archetypes/push_fold + runners): no
+  credentials, no network, no external services.** Fully offline + deterministic (§4).
+- **GTO-CARD TOOLCHAIN (§6b) has external deps** — `slumbot_hu.py` needs **network access**
+  (the public Slumbot API; no key, anonymous token); `ts_solve.py` needs the **TexasSolver
+  binary** (external, not in git — install per §6b). `lbr.py`/`hu_ranges.py` are stdlib+offline.
 
 ## 1. Get the code
     git clone https://github.com/5kknhbfp2r-eng/poker
@@ -76,6 +79,28 @@ optimistic — see POKER_HANDOFF.md §4):
 - **No live APIs, no network, no time-of-day sensitivity.** Nothing here drifts over wall-clock time.
 - Known issue: hero version `crushT2` hangs (do not run it). See POKER_HANDOFF.md §5/§7.
 
-## 6. Where to start reading
-`POKER_HANDOFF.md` (full project state, file map, results, next steps) -> `CLAUDE.md` (assistant
-guidelines) -> `poker_strategy_spec.md` -> `poker_strategy_improved.md` -> `poker_strategy_crush.md`.
+## 6b. GTO-card toolchain (HU strategy vs Slumbot; NOT needed for the core sim)
+- **Files (all committed, stdlib):** `slumbot_hu.py` (HU strategy + Slumbot harness),
+  `lbr.py` (Local Best-Response exploiter), `ts_solve.py` (TexasSolver console pipeline),
+  `hu_ranges.py` (verified 169-class HU preflop charts). Docs: `GTO_CARD_PLAN.md`.
+- **TexasSolver** (external binary, ~41MB, NOT in git): download **v0.2.0** Windows zip from
+  `https://github.com/bupticybee/TexasSolver/releases/tag/v0.2.0`, unzip so that
+  `console_solver.exe` lives at `C:/Users/explo/claude2/ts/TexasSolver-v0.2.0-Windows/`
+  (the path hardcoded as `TSDIR` in `ts_solve.py`). CPU/open-source build, uses all cores.
+- **Pinned params:** Slumbot 50/100 blinds, 20000 (200bb) stacks, reset each hand (fixed by
+  their server). HU strategy solves at effective 100bb (`ts_solve.py`); SB opens 2.25x. LBR seeds
+  are the hand index (paired across versions). `hu_ranges` targets: SB open 87%, BB defend 77% /
+  3-bet 18% (`python hu_ranges.py` prints aggregates).
+- **Verify:** `python -c "import slumbot_hu, lbr, hu_ranges, ts_solve"`;
+  `python lbr.py sanity` (fold-victim must read **+75.00** exactly — the LBR is correct);
+  `python slumbot_hu.py test` (3 verbose hands vs Slumbot — needs network).
+- **Non-determinism / caveats:** Slumbot play is live + noisy — **±~27 bb/100 at 20k hands, ±~55
+  at 5k**; report DIRECTION not precision. Current level **-40 ±27 vs Slumbot**. `USE_3BP`
+  defaults ON but OFF is better (A/B: ON -59.5 / OFF -40.3); set `HU_3BP_OFF=1`. The FULL-SPR
+  (200bb) SRP TexasSolver tree OOMs a 31GB box (~20GB, watchdog-killed) — solve at 100bb.
+
+## 6c. Where to start reading
+`POKER_HANDOFF.md` (full project state, file map, results, next steps — §Durable Knowledge +
+§Current state) -> `CLAUDE.md` (convention + assistant guidelines) -> for the GTO-card arc:
+`GTO_CARD_PLAN.md`; for the sim strategy: `poker_strategy_spec.md` -> `poker_strategy_improved.md`
+-> `poker_strategy_crush.md`, plus `SIM_RESULTS.md` + `TAG_CARD.md` (tagmem/tagmemt).

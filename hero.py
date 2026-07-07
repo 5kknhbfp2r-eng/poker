@@ -620,18 +620,57 @@ class Hero:
                 return True
         return False
 
+    def _all_live_fold_prone(self, view):
+        """True iff there is >=1 live opponent and EVERY live opponent classifies
+        as tight (tight-passive/tight-aggressive). crush3 only barrels a field that
+        over-folds, and only once it has a real read on everyone still live (an
+        'unknown' opponent blocks it -> default to the solid line)."""
+        live = self._live_opponents(view)
+        if not live:
+            return False
+        for s in live:
+            if self._classify(s) not in ("tight-passive", "tight-aggressive"):
+                return False
+        return True
+
+    def _table_tight_bias(self):
+        """+1 per classified tight opponent, -1 per loose. crush3 widens its
+        late-position steals only when the table is net-tight (the nit/tag fold
+        their blinds with no pot-odds defense)."""
+        n = 0
+        for s, rec in self.opp.items():
+            if rec["pf_opp"] < 8:
+                continue
+            c = self._classify(s)
+            if c in ("tight-passive", "tight-aggressive"):
+                n += 1
+            elif c in ("loose-passive", "loose-aggressive"):
+                n -= 1
+        return n
+
+    def _hero_bet_flop(self, view):
+        """Did hero bet/raise the flop? -> entitled to a turn barrel (crush3)."""
+        return any(h["seat"] == view.seat and h["street"] == 1
+                   and h["action"] in ("bet", "raise") for h in view.history)
+
     def decide(self, view):
-        if self.version in ("crush", "crushT", "crush2", "crushT2"):
+        if self.version in ("crush", "crushT", "crush2", "crushT2", "crush3"):
             self._update_opp_model(view)
         if view.street == 0:
+            if self.version == "tagmem":
+                return self._preflop_tagmem(view)
+            if self.version == "tagmemt":
+                return self._preflop_tagmemt(view)
             if self.version in ("crushT", "crushT2"):
                 return self._preflop_tourney(view)
             if self.version == "tourney":
                 return self._preflop_tourney(view)
-            if self.version in ("cash2", "crush", "crush2"):
+            if self.version in ("cash2", "crush", "crush2", "crush3"):
                 return self._preflop_cash2(view)
             return self._preflop(view)
         else:
+            if self.version in ("tagmem", "tagmemt"):
+                return self._postflop_tagmem(view)
             return self._postflop(view)
 
     # ---------------- preflop ----------------
@@ -825,6 +864,16 @@ class Hero:
             if pos == "BB":
                 return engine.CHECK, 0.0                       # see the flop for free
             open_pct = {"UTG": 14, "HJ": 18, "CO": 25, "BTN": 44, "SB": 36}.get(pos, 18)
+            # crush3: STEAL wider from late position when the table is net-tight --
+            # the nit/tag fold their blinds with no pot-odds defense, so a wider open
+            # prints ~1.5bb of dead money. Only deviate on a real read; vs loose or
+            # unknown tables, play the cash2 baseline (bias 0 -> no change).
+            if self.version == "crush3" and pos in ("CO", "BTN", "SB"):
+                bias = self._table_tight_bias()
+                if bias >= 2:
+                    open_pct = min(70.0, open_pct * 1.7)
+                elif bias >= 1:
+                    open_pct = min(60.0, open_pct * 1.35)
             if pct <= open_pct:                                # tight early, wide late (steal)
                 return open_to(2.5)
             return (engine.CHECK, 0.0) if not facing else (engine.FOLD, 0.0)
@@ -843,7 +892,7 @@ class Hero:
                 cmult = 0.55           # require a clearly stronger hand
             elif cls in ("loose-passive", "loose-aggressive"):
                 cmult = 1.5            # continue wider vs their wide range
-        elif self.version == "crush2":
+        elif self.version in ("crush2", "crush3"):
             # crush2 FIX: vs a LAG do NOT flat-call wider (that backfired -- we
             # paid them off). Instead VALUE-3-BET wider to punish their light
             # opens & seize initiative, and flat only MODESTLY wider. vs a TIGHT
@@ -879,6 +928,148 @@ class Hero:
             return engine.CALL, 0.0
         return engine.FOLD, 0.0
 
+    # ---------------- TAGMEM: a simple, MEMORIZABLE tight-aggressive strategy ----------------
+    # Every rule here maps 1:1 to one line of "The TAG Card" (see the write-up). No
+    # opponent reads, no Kelly sizing -- just position opens, value 3-bets, half-pot
+    # c-bets, "top pair calls one bet / two pair+ to stack off", give up when raised.
+    # Goal: a human-playable TAG that BREAKS EVEN vs a competent reg (the tag bot).
+    def _preflop_tagmem(self, view):
+        pct = hand_pctile(view.hole)                  # lower = stronger (top X%)
+        pos = view.position
+        facing = view.to_call > 1e-9
+        raised = view.current_bet > view.big_blind + 1e-9
+
+        def open_to(mult):
+            t = max(view.min_raise_to, round(mult * view.big_blind, 2))
+            return engine.RAISE, min(t, view.my_contrib_street + view.stack)
+
+        def three_bet():                              # 3-bet pot-sized
+            t = round(view.current_bet + 1.0 * (view.pot + view.to_call), 2)
+            t = max(t, view.min_raise_to)
+            return engine.RAISE, min(t, view.my_contrib_street + view.stack)
+
+        # OPEN (first in) -- raise or fold, never limp. Tight early, WIDE late: the
+        # button is the money seat, and tight players over-fold their blinds with no
+        # pot-odds defense, so wide steals print free dead money.
+        OPEN = {"UTG": 14, "HJ": 17, "CO": 30, "BTN": 48, "SB": 38, "BB": 22}
+        if not raised:
+            if pos == "BB":
+                return engine.CHECK, 0.0              # no raise -> see the flop free
+            if pct <= OPEN.get(pos, 18):
+                return open_to(2.5)
+            return (engine.CHECK, 0.0) if not facing else (engine.FOLD, 0.0)
+
+        # FACING A RAISE -- 3-bet QQ+/AK (pot-sized) for value; else call the top
+        # ~12% (pairs, broadways, suited aces) at a price; else fold. No light 3-bets.
+        if pct <= 5:
+            return three_bet()
+        if pct <= 12 and view.to_call <= 0.12 * view.start_stack:
+            return engine.CALL, 0.0
+        return engine.FOLD, 0.0
+
+    # Simple made-hand TIERS (memorizable; no WR math): two pair+ = stack off,
+    # top pair / overpair = one street of value, everything else = give up.
+    _TAGMEM_STRONG = ("two_pair", "trips_set", "straight", "flush",
+                      "full_house", "quads", "straight_flush")
+    _TAGMEM_PAIR = ("overpair", "top_pair_good_kick", "top_pair_weak_kick")
+
+    def _postflop_tagmem(self, view):
+        board = view.board
+        street = view.street
+        pot = view.pot
+        to_call = view.to_call
+        facing = to_call > 1e-9
+
+        label, _ = classify_made_hand(view.hole, board)
+        tier = ("strong" if label in self._TAGMEM_STRONG
+                else "pair" if label in self._TAGMEM_PAIR else "weak")
+        draw = count_draw_outs(view.hole, board) > 0
+        raiser = _hero_was_pf_raiser(view)
+        value = tier in ("strong", "pair")          # top pair+ -> bet / continue
+
+        def bet(frac):
+            amt = max(view.min_raise_to, round(frac * pot, 2))
+            return engine.BET, min(amt, view.my_contrib_street + view.stack)
+
+        def raise_to(frac):
+            target = round(view.current_bet + frac * (pot + to_call), 2)
+            target = max(target, view.min_raise_to)
+            return engine.RAISE, min(target, view.my_contrib_street + view.stack)
+
+        if not facing:
+            # Checked to us: bet value (half pot), bet our draws (flop/turn), and
+            # stab ~1/8 of the time with air for fold equity. Same half-pot size for
+            # everything so we're never read by sizing.
+            if value:
+                return bet(0.5)
+            if draw and street in (1, 2):
+                return bet(0.5)
+            if self.rng.random() < 0.12:
+                return bet(0.5)
+            return engine.CHECK, 0.0
+
+        # FACING A BET -- two pair+ stacks off (raise some); top pair / overpair
+        # calls ONE bet up to ~half pot; peel a draw on a real price; else fold.
+        price = to_call / (pot + to_call)
+        if tier == "strong":
+            # Raise only a SET or better (a tight player's raise is the near-nuts, so
+            # don't stack off two pair to a big bet/raise -- no-commit discipline).
+            if label in ("trips_set", "straight", "flush", "full_house",
+                         "quads", "straight_flush"):
+                if to_call <= 0.7 * pot and self.rng.random() < 0.45:
+                    return raise_to(0.8)            # value-raise some sets (trap others)
+                return engine.CALL, 0.0
+            # two pair: call a normal bet; fold to a big bet/raise (>~pot-sized).
+            return engine.CALL if price <= 0.5 else engine.FOLD, 0.0
+        if tier == "pair" and price <= 0.34:        # TP/overpair: call up to ~half pot
+            return engine.CALL, 0.0
+        if draw and price < 0.33 and street in (1, 2):
+            return engine.CALL, 0.0
+        return engine.FOLD, 0.0
+
+    # ---------------- TAGMEM: tournament GEARS (push/fold by stack depth) ----------------
+    # The whole tournament adjustment in one rule: as your stack (M = chips/bb)
+    # shrinks, switch gears. DEEP -> play the cash TAG card. MEDIUM -> raise-or-fold,
+    # 3-bet SHOVE (no flatting). SHORT -> shove-or-fold. Shove WIDER in late position
+    # / short-handed (more dead blinds, more fold equity). Postflop is unchanged
+    # (the cash tiers); short-stacked, most pots are decided preflop all-in anyway.
+    def _preflop_tagmemt(self, view):
+        M = view.stack / view.big_blind if view.big_blind else 100.0
+        if M > 25.0:
+            return self._preflop_tagmem(view)        # DEEP: the cash TAG card
+
+        pct = hand_pctile(view.hole)                 # lower = stronger (top X%)
+        pos = view.position
+        facing = view.to_call > 1e-9
+        raised = view.current_bet > view.big_blind + 1e-9
+        jam = (engine.ALLIN, view.my_contrib_street + view.stack)
+        # shove wider with fewer players left / later position (more dead money).
+        plmult = {2: 2.0, 3: 1.6, 4: 1.3, 5: 1.1}.get(view.players_left, 1.0)
+        posmult = {"BTN": 1.6, "SB": 1.4, "CO": 1.3, "HJ": 1.0,
+                   "BB": 1.1, "UTG": 0.7}.get(pos, 1.0)
+
+        # SHORT (<=12bb): SHOVE or FOLD (never limp/min-raise).
+        if M <= 12.0:
+            if raised:                               # facing a jam/raise: call tight
+                callbase = 12.0 if M > 8 else 16.0 if M > 5 else 22.0
+                return jam if pct <= min(60.0, callbase * plmult) else (engine.FOLD, 0.0)
+            base = 22.0 if M > 10 else 32.0 if M > 8 else 42.0 if M > 6 else 55.0
+            if pct <= min(95.0, base * posmult * plmult):
+                return jam
+            return (engine.CHECK, 0.0) if not facing else (engine.FOLD, 0.0)
+
+        # MEDIUM (12-25bb): RAISE or FOLD; 3-bet SHOVE the strongest over an open.
+        if raised:
+            return jam if pct <= min(30.0, 12.0 * plmult) else (engine.FOLD, 0.0)
+        openbase = {"BTN": 45, "SB": 40, "CO": 32, "HJ": 22, "BB": 18,
+                    "UTG": 15}.get(pos, 20)
+        if pct <= min(80.0, openbase * plmult):
+            if pct <= min(75.0, openbase * 0.6 * posmult):   # open-SHOVE the top slice
+                return jam
+            t = max(view.min_raise_to, round(2.2 * view.big_blind, 2))   # else min-open
+            return engine.RAISE, min(t, view.my_contrib_street + view.stack)
+        return (engine.CHECK, 0.0) if not facing else (engine.FOLD, 0.0)
+
     # ---------------- postflop ----------------
     def _postflop(self, view):
         board = view.board
@@ -897,7 +1088,7 @@ class Hero:
         # before deciding (a bigger bet/raise => stronger continuing range).
         decide_wr = adj_wr
         if (self.version in ("v3", "tourney", "cash2", "crush", "crushT",
-                             "crush2", "crushT2") and facing_bet):
+                             "crush2", "crushT2", "crush3") and facing_bet):
             decide_wr = adj_wr - raise_penalty(view)
 
         # crush override: shift the continue bar by the bettor's tendency.
@@ -918,17 +1109,18 @@ class Hero:
         #  - vs a PASSIVE bettor (station/nit) that bet into us: respect it a
         #    little (their bet is honest) -- DON'T spew-call (-? small).
         #  - vs MID / UNKNOWN / balanced: NO shift -> play the solid baseline.
-        if self.version in ("crush2", "crushT2") and facing_bet:
+        if self.version in ("crush2", "crushT2", "crush3") and facing_bet:
             bettor = self._last_aggressor(view)
             cls = self._classify(bettor) if bettor is not None else "unknown"
+            hard = (self.version == "crush3")   # crush3 NEVER pays off a tight player
             if cls == "loose-aggressive":
                 decide_wr += 3.0          # only a touch lighter (no hero-calling)
             elif cls == "tight-aggressive":
-                decide_wr -= 2.0          # a reg betting -> mild respect
+                decide_wr -= 6.0 if hard else 2.0   # a tag bets/raises value-heavy: fold wider
             elif cls == "loose-passive":
                 decide_wr -= 8.0          # a station leading out = it has it: fold more
             elif cls == "tight-passive":
-                decide_wr -= 10.0         # a nit betting = the nuts: fold wide
+                decide_wr -= 13.0 if hard else 10.0  # a nit betting = the nuts: fold wide
             # mid / unknown -> 0 (solid baseline)
 
         # NO-COMMIT RULE (spec sec 5): on a 4-flush / 4-straight board, never stack off
@@ -954,17 +1146,54 @@ class Hero:
         # always. Air-bluff ONLY when no live opponent is loose-passive (a
         # station/fish who just calls) AND at least one live opponent is
         # fold-prone (tight or passive). Vs loose-passive callers -> never bluff.
-        if (self.version in ("crush", "crush2") and not facing_bet and street == 1
+        if (self.version in ("crush", "crush2", "crush3") and not facing_bet and street == 1
                 and _hero_was_pf_raiser(view)):
             is_value = decide_wr >= BET_THRESHOLD
             value_or_draw = is_value or count_draw_outs(view.hole, board) > 0
+            # crush3 bluffs MOST of its air when EVERY live opponent is a classified
+            # over-folder (nit/tag); crush/crush2 bluff ~half. Vs any live loose-
+            # passive caller, nobody bluffs (a station won't fold).
+            bluff_freq = (0.85 if (self.version == "crush3"
+                                   and self._all_live_fold_prone(view)) else 0.5)
             can_bluff = (not self._any_live_loose_passive(view)
                          and self._any_live_fold_prone(view)
-                         and self.rng.random() < 0.5)
+                         and self.rng.random() < bluff_freq)
             if value_or_draw or can_bluff:
                 # size UP for value vs a loose-passive caller (extract from a
-                # station/fish); otherwise the standard 0.5-pot c-bet.
-                pot_frac = 0.85 if (is_value and self._any_live_loose_passive(view)) else 0.5
+                # station/fish). crush3 bluffs BIGGER (>0.5 pot) vs an all-tight
+                # field -- the nit/tag fold every hand below two pair to a >0.5-pot
+                # bet, so a 0.72-pot bluff folds out their top pair too. Else 0.5.
+                if is_value and self._any_live_loose_passive(view):
+                    pot_frac = 0.85
+                elif (self.version == "crush3" and not value_or_draw
+                      and self._all_live_fold_prone(view)):
+                    pot_frac = 0.72
+                else:
+                    pot_frac = 0.5
+                size = min(view.my_contrib_street + view.stack,
+                           max(view.min_raise_to, round(pot_frac * pot, 2)))
+                return engine.BET, size
+            return engine.CHECK, 0.0
+
+        # crush3: ONE disciplined turn barrel. After c-betting the flop as the PF
+        # raiser, if a tight field just FLATTED (it's checked to us again), fire a
+        # second bullet -- their floats / 2nd pairs fold to a 2nd barrel. We give up
+        # the moment they bet/raise (that routes to the fold-wide branch above) and
+        # we NEVER fire a 3rd barrel: this is the anti-(-99) discipline -- pure fold
+        # equity into over-folders, never a committed bluff.
+        if (self.version == "crush3" and not facing_bet and street == 2
+                and _hero_was_pf_raiser(view) and self._hero_bet_flop(view)):
+            is_value = decide_wr >= BET_THRESHOLD
+            value_or_draw = is_value or count_draw_outs(view.hole, board) > 0
+            barrel = (self._all_live_fold_prone(view)
+                      and not self._any_live_loose_passive(view))
+            if value_or_draw or barrel:
+                if is_value and self._any_live_loose_passive(view):
+                    pot_frac = 0.85
+                elif not value_or_draw:        # pure barrel into a tight field: big
+                    pot_frac = 0.8
+                else:
+                    pot_frac = 0.6
                 size = min(view.my_contrib_street + view.stack,
                            max(view.min_raise_to, round(pot_frac * pot, 2)))
                 return engine.BET, size
@@ -982,7 +1211,7 @@ class Hero:
 
             if facing_bet:
                 if self.version in ("v3", "tourney", "cash2", "crush", "crushT",
-                                    "crush2", "crushT2"):
+                                    "crush2", "crushT2", "crush3"):
                     # we are here only because decide_wr (after the raise penalty
                     # + crush's aggression shift) is still >= 55 -> continue
                     # (stack off the strong, call the rest).
@@ -1007,7 +1236,7 @@ class Hero:
                 # crush/crush2/crushT2: a loose-passive caller (station/fish) is
                 # live -> size UP to ~0.85x pot to extract value (they call too
                 # wide to fold to it). This is the loose-passive exploit (value big).
-                if (self.version in ("crush", "crush2", "crushT2")
+                if (self.version in ("crush", "crush2", "crushT2", "crush3")
                         and self._any_live_loose_passive(view)):
                     bet_to = round(0.85 * pot, 2)
                 if bet_to <= 1e-9:
@@ -1032,7 +1261,7 @@ class Hero:
         # Rare small bluff (spec sec 8): checked-to in position, dry board, weak hand.
         # crush/crush2/crushT2: never fire this bluff if a live opponent is
         # loose-passive (a station/fish just calls -> bluffing only burns chips).
-        crush_no_bluff = (self.version in ("crush", "crush2", "crushT2")
+        crush_no_bluff = (self.version in ("crush", "crush2", "crushT2", "crush3")
                           and self._any_live_loose_passive(view))
         if self._bluff_spot(view, label) and not crush_no_bluff:
             if self.rng.random() < BLUFF_FREQ:
