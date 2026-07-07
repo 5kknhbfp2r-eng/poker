@@ -26,7 +26,10 @@ import hu_ranges as hr
 # 8 equity octiles: bucket i = [i*12.5, (i+1)*12.5)% equity-vs-range.
 N_EQ = 8
 # Fixed both ends -- MUST be identical at aggregation and play or buckets diverge.
-BUCKET_ITERS = 500
+# 200 keeps the (GIL-serialized, threaded Slumbot) equity MC off the critical path;
+# cell distributions average over hundreds of combos so aggregate precision is fine,
+# and a given (hole,board,node) still buckets identically both ends (stable seed).
+BUCKET_ITERS = 200
 _FAM_ID = {"3bp": 0, "srp": 1}
 
 
