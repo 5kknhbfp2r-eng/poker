@@ -30,12 +30,29 @@ _MIX_FORCE = None
 # to re-enable them for comparison. (v4 replaces them with finer equity buckets.)
 USE_3BP = os.environ.get("HU_3BP") == "1"
 
+# v4: solver-faithful FLOP play from hu_rules_v4.json, dispatched on the finer
+# hu_buckets vocabulary (equity-octile x draw). Set HU_V4=1 to enable. Turn/river
+# still use the v3 generic logic that produced the -40 baseline (clean single-var
+# test of "do finer buckets let flop solver content help?").
+USE_V4 = os.environ.get("HU_V4") == "1"
+V4_MIN_W = 8.0            # cells thinner than this fall back to v3 generic
+_V4_RULES = None
+
+
+def _v4_rules():
+    global _V4_RULES
+    if _V4_RULES is None:
+        with open("hu_rules_v4.json") as f:
+            _V4_RULES = json.load(f)
+    return _V4_RULES
+
 import poker_sim
 # prime the 169-class preflop ranking from the on-disk cache so hand_pctile works
 with open("preflop_ranking_cache.json") as _f:
     poker_sim._PREFLOP_RANK_CACHE = [(c, e) for c, e in json.load(_f)]
 import hero  # noqa: E402
 import hu_ranges  # noqa: E402  (chart-based preflop, Layer P)
+import hu_buckets  # noqa: E402  (v4 finer equity-vs-range buckets, Layer S)
 
 HOST = "https://slumbot.com/api"
 NUM_STREETS = 4
@@ -203,6 +220,68 @@ def _texture(cards_board):
     }
 
 
+def _v4_texbucket(tex):
+    return ("mono" if tex["mono"] else "paired" if tex["paired"]
+            else "wet" if (tex["twotone"] or tex["connected"]) else "dry")
+
+
+def _v4_sample(dist, m, order):
+    """Pick an action token from a distribution by cumulative deterministic mix m.
+    On rounding-residual mass, fall through to the MODAL listed token (never a
+    spurious all-in) -- fixes review finding E."""
+    acc = 0.0
+    for tok in order:
+        acc += dist.get(tok, 0.0)
+        if m < acc:
+            return tok
+    return max(order, key=lambda t: dist.get(t, 0.0))
+
+
+def _v4_flop(hole, board, tex, is_btn, facing, nb, to_call, pot,
+             my_street, slbt, allin_target, raise_to):
+    """v4 FLOP decision from the aggregated solver rules, or None to fall back to v3.
+    Buckets the hero hand by equity-vs-the-arriving-range (the axis the solver splits
+    on) and samples the solved action distribution for that (family,role,ctx,tex,bucket).
+
+    The rules cover only the nodes we actually solved: a single-raised (srp) or one-
+    3-bet (3bp) pot, hero either LEADING (first to act) or DEFENDING a ~33% FIRST bet.
+    Anything outside that -- 4-bet+ pots, a RAISE of our own bet, or a large bet the
+    33%-solved frequencies don't fit -- returns None so the v3 price-aware logic runs
+    (fixes review findings A/B/C: the face cells must not be applied off-node)."""
+    family = "srp" if nb == 1 else "3bp" if nb == 2 else None
+    if family is None:
+        return None
+    if facing:
+        # face cells were aggregated ONLY from defending a ~33% first bet. Do not
+        # apply them to a raise of our own bet (my_street>0) or to a big bet.
+        price = to_call / (pot + to_call) if (pot + to_call) else 1.0
+        if my_street > 0 or price > 0.36:
+            return None
+    role = "ip" if is_btn else "oop"
+    ctx = "face" if facing else "lead"
+    e, dl = hu_buckets.bucket(hole, board, family, is_btn)
+    cell = (_v4_rules().get(family, {}).get(role, {}).get(ctx, {})
+            .get(_v4_texbucket(tex), {}).get(hu_buckets.bkey(e, dl)))
+    if not cell or cell.get("w", 0.0) < V4_MIN_W:
+        return None
+    order = ("f", "c", "r", "ai") if facing else ("x", "bs", "bb", "ai")
+    tok = _v4_sample(cell, _mix(hole, board, 91), order)
+    if tok == "x":
+        return ("k",)
+    if tok == "c":
+        return ("c",)
+    if tok == "f":
+        return ("f",)
+    if tok == "ai":
+        return raise_to(allin_target)
+    if tok == "bs":
+        return raise_to(my_street + round(0.33 * pot))
+    if tok == "bb":
+        return raise_to(my_street + round(0.75 * pot))
+    # "r": raise to the solver's flop raise size (60% pot; fixes finding D)
+    return raise_to(slbt + round(0.6 * (pot + to_call)))
+
+
 def hu_decide(hole_l, board_l, a, client_pos, rng):
     """Return one of: ('f',), ('k',), ('c',), ('b', street_total_target)."""
     st = a["st"]
@@ -267,6 +346,13 @@ def hu_decide(hole_l, board_l, a, client_pos, rng):
     sd = outs >= 8                             # flush draw / OESD
     gs = 4 <= outs < 8                         # gutshot
     tex = _texture(board) if len(board) >= 3 else None
+
+    # ---- v4 FLOP (solver-faithful, finer equity buckets; turn/river stay v3) ----
+    if USE_V4 and st == 1 and tex is not None:
+        d = _v4_flop(hole, board, tex, is_btn, facing, a.get("n_bets_pre", 0),
+                     to_call, pot, my_street, slbt, allin_target, raise_to)
+        if d is not None:
+            return d
 
     # ---- SRP TURN MODULE (solver-aligned follow-through of the flop stab) ----
     if USE_3BP and a.get("n_bets_pre", 0) == 1 and st == 2 and tex is not None:
