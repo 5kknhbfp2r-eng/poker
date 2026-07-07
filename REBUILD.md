@@ -83,6 +83,14 @@ optimistic — see POKER_HANDOFF.md §4):
 - **Files (all committed, stdlib):** `slumbot_hu.py` (HU strategy + Slumbot harness),
   `lbr.py` (Local Best-Response exploiter), `ts_solve.py` (TexasSolver console pipeline),
   `hu_ranges.py` (verified 169-class HU preflop charts). Docs: `GTO_CARD_PLAN.md`.
+- **v4 finer-bucket flop layer (poker.3):** `hu_buckets.py` (equity-vs-range 8-octile x
+  draw-flag bucketer; `python hu_buckets.py` self-tests), `v4_aggregate.py` (re-buckets the
+  surviving TexasSolver dumps into `hu_rules_v4.json`), `hu_rules_v4.json` (committed rule
+  table, ~20KB). Enable at play with `HU_V4=1` (defaults OFF). REBUILD `hu_rules_v4.json`:
+  `python v4_aggregate.py` — reads the raw `out_*.json` solver dumps from the poker.2 scratch
+  dir hardcoded as `OLD` in `v4_aggregate.py` (3 GB, NOT in git; regenerate via
+  `ts_solve.py sweep` for both `TS_FAMILY=3bp` and `srp` if that scratch is gone). MUST match
+  `hu_buckets.BUCKET_ITERS` (200) — buckets are computed identically at aggregation and play.
 - **TexasSolver** (external binary, ~41MB, NOT in git): download **v0.2.0** Windows zip from
   `https://github.com/bupticybee/TexasSolver/releases/tag/v0.2.0`, unzip so that
   `console_solver.exe` lives at `C:/Users/explo/claude2/ts/TexasSolver-v0.2.0-Windows/`
