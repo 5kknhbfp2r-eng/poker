@@ -96,7 +96,7 @@ optimistic — see POKER_HANDOFF.md §4):
   `python slumbot_hu.py test` (3 verbose hands vs Slumbot — needs network).
 - **Non-determinism / caveats:** Slumbot play is live + noisy — **±~27 bb/100 at 20k hands, ±~55
   at 5k**; report DIRECTION not precision. Current level **-40 ±27 vs Slumbot**. `USE_3BP`
-  defaults ON but OFF is better (A/B: ON -59.5 / OFF -40.3); set `HU_3BP_OFF=1`. The FULL-SPR
+  defaults OFF (A/B-proven: ON -59.5 / OFF -40.3, net -19); set `HU_3BP=1` to re-enable. The FULL-SPR
   (200bb) SRP TexasSolver tree OOMs a 31GB box (~20GB, watchdog-killed) — solve at 100bb.
 
 ## 6c. Where to start reading

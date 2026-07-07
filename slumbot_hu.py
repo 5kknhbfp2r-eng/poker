@@ -22,10 +22,13 @@ import urllib.request
 
 # LBR hooks: _MIX_FORCE lets the exploiter query "what would this strategy do at
 # mix value u" (to model the strategy as TRULY mixed rather than exploiting the
-# deterministic hash). HU_3BP_OFF=1 disables the solver-aligned 3BP modules so
-# their value can be measured on the fair metric.
+# deterministic hash).
 _MIX_FORCE = None
-USE_3BP = os.environ.get("HU_3BP_OFF") != "1"
+# The coarse 5-tier solver modules (SRP/3BP flop+turn) measured a NET -19 bb/100 vs
+# Slumbot (ON -59.5 vs OFF -40.3, 20k-each A/B, poker.2): 5 tiers range-average
+# combos the solver splits. DEFAULT OFF to lock the clean -40 baseline; set HU_3BP=1
+# to re-enable them for comparison. (v4 replaces them with finer equity buckets.)
+USE_3BP = os.environ.get("HU_3BP") == "1"
 
 import poker_sim
 # prime the 169-class preflop ranking from the on-disk cache so hand_pctile works
