@@ -150,6 +150,14 @@ def _valid_turn_kids(chance_node):
             if (ch.get("strategy") or {}).get("strategy")]
 
 
+def _shash(s):
+    """Stable FNV hash of a card string -> deterministic rank-decorrelated ordering."""
+    h = 2166136261
+    for ch in s:
+        h = ((h ^ ord(ch)) * 16777619) & 0xFFFFFFFF
+    return h
+
+
 def walk_turn(cells, family, node, board, street, pot, pot0, contrib, reach, first_bet):
     """Record street-2 (turn) action nodes, reach-weighted by each player's OWN flop
     action probs (independent ranges). reach = {0:{combo:prob}, 1:{combo:prob}}. Prunes
@@ -160,8 +168,10 @@ def walk_turn(cells, family, node, board, street, pot, pot0, contrib, reach, fir
             return
         kids = _valid_turn_kids(node)
         if TURN_SAMPLE and len(kids) > TURN_SAMPLE:
-            step = len(kids) / TURN_SAMPLE
-            kids = [kids[int(i * step)] for i in range(TURN_SAMPLE)]
+            # stable-hash shuffle before sampling: even-stride over the solver's
+            # lexicographic order deterministically drops whole ranks (Tens sort last)
+            # and biases the cells (review finding). Hash decorrelates from rank.
+            kids = sorted(kids, key=lambda kc: _shash(kc[0]))[:TURN_SAMPLE]
         for card, child in kids:
             pc = poker_sim.parse_card(card)
             if pc in board:                 # dead card (already on the flop) -> skip

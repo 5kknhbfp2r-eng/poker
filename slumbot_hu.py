@@ -255,7 +255,7 @@ def _v4_post(street, hole, board, tex, is_btn, facing, nb, to_call, pot,
         # face cells were aggregated ONLY from defending the solved FIRST bet size.
         # Don't apply them to a raise of our own bet (my_street>0) or a bigger bet.
         price = to_call / (pot + to_call) if (pot + to_call) else 1.0
-        if my_street > 0 or price > (0.36 if street == "flop" else 0.45):
+        if my_street > 0 or price > (0.36 if street == "flop" else 0.34):
             return None
     role = "ip" if is_btn else "oop"
     ctx = "face" if facing else "lead"
