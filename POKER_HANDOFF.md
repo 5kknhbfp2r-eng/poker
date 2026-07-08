@@ -147,42 +147,64 @@ METHODOLOGY LESSONS (hard-won this arc):
 - Caches: `preflop_ranking_cache.json` (~3KB, COMMITTED baseline), `push_fold_equity_cache.json`
   (~850KB, gitignored, rebuilt on first run). Scratch files match `_scratch_*.py` (gitignored).
 
+## D8. v4 finer-bucket FLOP layer (poker.3) — built, measured, NO IMPROVEMENT (coupling)
+GOAL: fix the D6 leak (5 tiers range-average combos the solver splits) with a finer postflop
+vocabulary so solver content can help. Files (all committed, stdlib):
+- `hu_buckets.py` — THE fix: bucket a combo by EQUITY-vs-the-arriving-range (8 octiles) x a
+  strong-draw flag (>=8 outs). Shared by aggregation AND play; deterministic (stable FNV seed +
+  `BUCKET_ITERS=200`) so a (hole,board,node) buckets IDENTICALLY both ends — the load-bearing
+  invariant. Opp arrival ranges centralized from `hu_ranges` (mirror `ts_solve`). The D6 split is
+  real: on As7d2c, AK(.89->oct7) and A2(.85->oct6) separate where the old vocab lumped both as
+  `tp`; strong draws aggress far beyond same-equity made hands.
+- `v4_aggregate.py` — re-buckets the SURVIVING TexasSolver dumps (NO re-solve) into
+  `rules[fam][role][ctx][tex][bucket]` -> `hu_rules_v4.json` (committed, ~20KB, 265 cells). FLOP
+  only this arc (stops at the first chance node). ctx = face(defending) / lead(betting).
+- `slumbot_hu._v4_flop` (`HU_V4=1`, default OFF) — play-time dispatch. A MULTI-AGENT REVIEW found
+  5 real bugs (all fixed): face cells (built from the solver's 33% bet) MUST be gated to the exact
+  solved node — small FIRST bet only (`price<=0.36`), `my_street==0` (not a raise of our own bet),
+  `nb in {1,2}`; else fall back to v3. 'r' sized 0.6x pot (the solved raise). E: modal fallthrough.
+- MEASURED (poker.3, the real referee): flop-only v4 = **-49 +/-19 vs Slumbot (40k hands, 0 err)**
+  vs the standing -40 +/-27 baseline -> INDISTINGUISHABLE, slightly worse point estimate. NO
+  improvement. Slumbot leak report: the bleed is DOWNSTREAM (turn/river in SRP pots — BB-SRP-river
+  call-and-lose -9.9 @15.5%, BTN-SRP-river bet-and-lose -19.8 @5.9%); the flop nodes themselves are
+  minor. This is the D6 COUPLING trap: v4 changes only the flop but sends weaker ranges to later
+  streets, where v3 then bets/calls and loses. Finer buckets are NECESSARY but not SUFFICIENT — the
+  TURN extension (complete the street sequence) is the make-or-break next test.
+- LBR RE-CONFIRMED as a BAD keep/revert scoreboard: buggy v4 read +675 (god-mode punishes the extra
+  mixing + the wiring bugs); fixed v4 +275 ~= baseline +188 noise; NEITHER predicted the real -49.
+  Trust Slumbot at milestones, not LBR.
+
 ---
 # §CURRENT STATE / IN-PROGRESS (rewritten each session)
 
-- **Branch `tagmem-tagmemt`, landing this session as `poker.2`** (main was at `poker1`). This
-  landing carries the prior tagmem/tagmemt/crush3 work (D5) + this session's entire GTO-card arc
-  (D6). Core sim (D2) untouched this session and still passes self-tests.
-- **HU strategy is at -40 ±27 vs Slumbot** (`slumbot_hu.py`, charts + v3 postflop). The
-  toolchain (LBR, TexasSolver console pipeline, verified charts) is BUILT and working.
-- ⚠️ **`USE_3BP` defaults ON, but the A/B proved OFF is better** (ON -59.5 vs OFF -40.3). The
-  solver modules are a **net -19 bb/100** as encoded. They are LEFT ON (a paused strategy
-  decision — do NOT silently flip during wrap-up). **First action next session: set the default
-  OFF** (env `HU_3BP_OFF=1` or flip the `USE_3BP` default) to lock in the -40 baseline.
-- **The open strategic fork (user is deciding):**
-  (1) **Push HU to -10/-20** via a solver-faithful v4 — finer equity buckets (8-10) so solver
-      content can help, all streets, sizing menu, big-milestone verification. Honest estimate:
-      lands ~-20 to -30; -10 likely needs combo-level fidelity that stops being a readable card.
-  (2) **Bank HU at -40 and advance the matrix** — write the HU doc from verified content, then
-      build 6-max/9-max/tournament layers (button-relative preflop atlas, multiway heuristics,
-      ICM overlay). Fast sim referee; higher value/hour vs HUMAN opponents.
-  (3) Wrap / write the document at the proven level.
-  My recommendation given diminishing returns was (2), but the user leaned toward (1) (wants
-  -10/-20). No decision locked; that's the prompt to resume with.
+- **Branch `poker.3`** off `main` @ `poker.2`. NOT yet landed on main. Steps committed:
+  `poker.3.1` baseline lock (USE_3BP default OFF -> clean -40); `.2` `hu_buckets.py`; `.3`
+  re-aggregate -> `hu_rules_v4.json`; `.4` wire `USE_V4` flop + fix 5 review bugs; `.5`
+  `BUCKET_ITERS`->200 + re-aggregate; `.6` REBUILD docs. Core sim (D2) untouched, still green.
+- **v4 FLOP layer built/reviewed/measured (D8): -49 ±19 vs Slumbot (40k) = NO improvement over
+  -40** (coupling — the bleed is downstream turn/river). `USE_V4` defaults OFF; `USE_3BP` OFF.
+- **IN PROGRESS — v4 TURN extension (task #5), the make-or-break test.** Chance-node structure
+  scoped: turn continuations live in the dump's `dealcards` dict (52 keys; filter dead/empty);
+  turn action nodes share the schema (player 1=OOP, 0=IP); two main flop lines (bet33-call,
+  check-check) reach the turn; reach-weight combos by flop own-action probs; turn bets 66% +
+  allin, raise 60%. NO river solve (dumps are `dump_rounds 2` = flop+turn) -> river stays v3.
+- **OVERNIGHT plan (user offered compute for precision):** once the turn layer lands, run the
+  COMPLETE flop+turn v4 AND a paired v3 baseline concurrently, large N (~250k -> ±8 decisive),
+  durable JSONL + auto-restart wrapper, stop anytime -> compute mean±CI from the JSONL. This is
+  the decisive verdict on whether finer buckets help once the coupling is removed.
 
 ## START HERE (next session)
-1. Read in order: **this file** → `GTO_CARD_PLAN.md` → `CLAUDE.md`. For strategy detail also read
-   `slumbot_hu.py` (the HU strategy `hu_decide` + harness), `lbr.py`, `ts_solve.py`, `hu_ranges.py`,
-   `SIM_RESULTS.md`, `TAG_CARD.md`.
-2. Confirm green: `python -c "import slumbot_hu, lbr, hu_ranges, ts_solve"` and
-   `python run_cash.py --selftest`.
-3. **Immediate:** decide the modules — the A/B says default `USE_3BP` OFF (they cost -19). Do this
-   before any v4 work so the baseline is clean -40.
-4. Then prompt the user with the fork above (options in priority order): **(1) push HU to -10/-20
-   (solver-faithful v4, finer buckets)** — his stated lean — vs (2) bank -40 + advance the
-   9max→HU × cash+tourney matrix vs (3) write the document now. Re-confirm which before building;
-   each is a multi-hour commitment and (1) is compute/measurement-bound.
+1. Read in order: **this file** (esp. D6, D8) → `GTO_CARD_PLAN.md` → `CLAUDE.md`. For v4 detail read
+   `hu_buckets.py`, `v4_aggregate.py`, `slumbot_hu.py` (`_v4_flop` + the `USE_V4` dispatch), `hu_rules_v4.json`.
+2. Confirm green: `python -c "import slumbot_hu, lbr, hu_ranges, ts_solve, hu_buckets, v4_aggregate"`;
+   `python run_cash.py --selftest`; `python hu_buckets.py` (self-test).
+3. If the turn extension is mid-build, continue task #5 (D8 + the scoped chance-node notes above).
+   Then measure the COMPLETE v4 on Slumbot (overnight, paired vs v3) — the make-or-break verdict.
+4. If complete v4 still doesn't beat -40, the honest conclusion is D6.1/D8 (a readable card floors
+   ~-40); pivot to advancing the 9max→HU × cash+tourney MATRIX (higher $/hour vs humans) or writing
+   the strategy document at the proven level.
 
-DO NOT: claim a card can beat Slumbot/GTO (D6.1-2); run the FULL-SPR SRP solve on 31GB (OOM/crash —
-D6); trust LBR for keep/revert (D6); expect fine per-tweak Slumbot verdicts (D6.4 — batch + big
-milestones); run `crushT2` (hangs).
+DO NOT: claim a card can beat Slumbot/GTO (D6.1-2, D8); run the FULL-SPR SRP solve on 31GB (OOM/crash
+— D6); trust LBR for keep/revert (D6, D8 — it read +675/+275 while Slumbot said -49); expect fine
+per-tweak Slumbot verdicts (D6.4 — batch + big milestones); flip USE_3BP/USE_V4 defaults silently;
+run `crushT2` (hangs).
