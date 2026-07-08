@@ -173,38 +173,50 @@ vocabulary so solver content can help. Files (all committed, stdlib):
 - LBR RE-CONFIRMED as a BAD keep/revert scoreboard: buggy v4 read +675 (god-mode punishes the extra
   mixing + the wiring bugs); fixed v4 +275 ~= baseline +188 noise; NEITHER predicted the real -49.
   Trust Slumbot at milestones, not LBR.
+- TURN EXTENSION + DECISIVE VERDICT (poker.3 overnight, PAIRED same-night arms): `v4_aggregate.walk_turn`
+  reach-weights through chance->turn nodes (turn bets 66%, raise 60%, turn-card hash-shuffle sample of
+  10, RAISE/ALLIN-line pruning); `_v4_post` handles flop+turn. Two adversarial reviews (flop: 5 bugs;
+  turn: 2 low) all fixed. RESULT over 200k(v4)/102k(v3) hands:
+  **complete v4 -56.05 +/-8.48  vs  v3 baseline -59.65 +/-11.78  ->  +3.6 +/-14.5, NOT significant.**
+  TWO findings: (1) the old -40 baseline was a NOISY 20k sample -- true v3 level is ~-58; the paired
+  arm was ESSENTIAL (a stale-baseline comparison would have FALSELY condemned v4 as "-56 vs -40 = much
+  worse"). (2) Complete v4 TIES the v3 heuristic -- finer buckets + solver-faithful flop+turn alignment
+  do NOT measurably beat it. The turn extension shifted the coupling one street later (stopped
+  over-folding flops; SRP river showdowns eased -23.8->-20.2) but net wash. Dominant leaks are
+  STRUCTURAL / bucketing-proof: SRP RIVER showdowns (no river solve exists) + preflop folds to steals.
+  CONCLUSION (SETTLES THE ARC): the human-readable-card CEILING vs Slumbot is ~-56, NOT -40; neither
+  finer equity buckets nor street-aligned solver content moves it. D6.1/D8 confirmed decisively --
+  you cannot beat a near-Nash bot with a readable card. STOP chasing the Slumbot number for a card.
+  v4 kept as `HU_V4=1` opt-in (default OFF; statistically == v3, more complex/slower -> not worth
+  defaulting on for Slumbot, but the more GTO-faithful content may help vs weaker humans, untested).
 
 ---
 # §CURRENT STATE / IN-PROGRESS (rewritten each session)
 
-- **Branch `poker.3`** off `main` @ `poker.2`. NOT yet landed on main. Steps committed:
-  `poker.3.1` baseline lock (USE_3BP default OFF -> clean -40); `.2` `hu_buckets.py`; `.3`
-  re-aggregate -> `hu_rules_v4.json`; `.4` wire `USE_V4` flop + fix 5 review bugs; `.5`
-  `BUCKET_ITERS`->200 + re-aggregate; `.6` REBUILD docs. Core sim (D2) untouched, still green.
-- **v4 FLOP layer built/reviewed/measured (D8): -49 ±19 vs Slumbot (40k) = NO improvement over
-  -40** (coupling — the bleed is downstream turn/river). `USE_V4` defaults OFF; `USE_3BP` OFF.
-- **IN PROGRESS — v4 TURN extension (task #5), the make-or-break test.** Chance-node structure
-  scoped: turn continuations live in the dump's `dealcards` dict (52 keys; filter dead/empty);
-  turn action nodes share the schema (player 1=OOP, 0=IP); two main flop lines (bet33-call,
-  check-check) reach the turn; reach-weight combos by flop own-action probs; turn bets 66% +
-  allin, raise 60%. NO river solve (dumps are `dump_rounds 2` = flop+turn) -> river stays v3.
-- **OVERNIGHT plan (user offered compute for precision):** once the turn layer lands, run the
-  COMPLETE flop+turn v4 AND a paired v3 baseline concurrently, large N (~250k -> ±8 decisive),
-  durable JSONL + auto-restart wrapper, stop anytime -> compute mean±CI from the JSONL. This is
-  the decisive verdict on whether finer buckets help once the coupling is removed.
+- **Branch `poker.3`** off `main` @ `poker.2`. Steps `poker.3.1`..`3.9` committed (baseline lock;
+  `hu_buckets.py`; re-aggregate; wire `USE_V4` flop + 5 review fixes; ITERS->200; REBUILD docs;
+  handoff verdict; TURN extension; 2 turn-review fixes) + a pending doc commit `.10`. Core sim (D2)
+  untouched, still green. **v4 arc COMPLETE and measured — ready to LAND as `poker.3`.**
+- **DECISIVE RESULT (D8): complete flop+turn v4 = -56.05 ±8.48 vs v3 baseline -59.65 ±11.78
+  (paired 200k/102k, same night) -> +3.6 ±14.5, NOT significant = v4 TIES v3.** The readable-card
+  ceiling vs Slumbot is ~-56 (the old -40 was a lucky 20k sample). Finer buckets + solver-faithful
+  flop+turn alignment do NOT beat the heuristic. STOP chasing the Slumbot number for a card.
+- `USE_V4` and `USE_3BP` both default OFF. v4 is an opt-in (`HU_V4=1`); ~= v3 vs Slumbot.
+- Overnight logs: `<scratch>/slum_v4_on.jsonl`, `slum_v3_base.jsonl` (analyze with `_scratch_analyze.py`).
 
-## START HERE (next session)
-1. Read in order: **this file** (esp. D6, D8) → `GTO_CARD_PLAN.md` → `CLAUDE.md`. For v4 detail read
-   `hu_buckets.py`, `v4_aggregate.py`, `slumbot_hu.py` (`_v4_flop` + the `USE_V4` dispatch), `hu_rules_v4.json`.
+## START HERE (next session) — the v4/Slumbot arc is CLOSED; PIVOT
+1. Read: **this file** (esp. D4, D6, D8) → `GTO_CARD_PLAN.md` → `CLAUDE.md`.
 2. Confirm green: `python -c "import slumbot_hu, lbr, hu_ranges, ts_solve, hu_buckets, v4_aggregate"`;
-   `python run_cash.py --selftest`; `python hu_buckets.py` (self-test).
-3. If the turn extension is mid-build, continue task #5 (D8 + the scoped chance-node notes above).
-   Then measure the COMPLETE v4 on Slumbot (overnight, paired vs v3) — the make-or-break verdict.
-4. If complete v4 still doesn't beat -40, the honest conclusion is D6.1/D8 (a readable card floors
-   ~-40); pivot to advancing the 9max→HU × cash+tourney MATRIX (higher $/hour vs humans) or writing
-   the strategy document at the proven level.
+   `python run_cash.py --selftest`; `python hu_buckets.py`.
+3. **The decision the user faces (Slumbot-card path is proven futile — D8):**
+   (a) **Advance the 9max->HU × cash+tourney MATRIX** (GTO_CARD_PLAN Layers P/M/T): button-relative
+       preflop atlas, multiway heuristics, ICM overlay. Refereed by the FAST sim (`gto` bot, fields)
+       — higher value/hour vs the HUMANS the user actually plays. Recommended.
+   (b) **Write the strategy document** at the proven level (HU card + tagmem/tagmemt + charts).
+   (c) Try to squeeze v4 vs HUMANS (weaker than Slumbot) where GTO-faithful play might pay — but no
+       cheap referee exists (sim `gto` postflop is MDF-approx, not a true solve).
 
-DO NOT: claim a card can beat Slumbot/GTO (D6.1-2, D8); run the FULL-SPR SRP solve on 31GB (OOM/crash
-— D6); trust LBR for keep/revert (D6, D8 — it read +675/+275 while Slumbot said -49); expect fine
-per-tweak Slumbot verdicts (D6.4 — batch + big milestones); flip USE_3BP/USE_V4 defaults silently;
-run `crushT2` (hangs).
+DO NOT: claim a card can beat Slumbot/GTO (D6.1-2, D8 — CONFIRMED at ~-56 over 300k paired hands);
+compare a new arm to a STALE baseline (D8 — the -40 was a lucky sample; always run a PAIRED baseline);
+run the FULL-SPR SRP solve on 31GB (OOM/crash — D6); trust LBR for keep/revert (D6, D8); expect fine
+per-tweak Slumbot verdicts (D6.4); flip USE_3BP/USE_V4 defaults silently; run `crushT2` (hangs).

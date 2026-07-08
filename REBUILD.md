@@ -102,10 +102,13 @@ optimistic — see POKER_HANDOFF.md §4):
 - **Verify:** `python -c "import slumbot_hu, lbr, hu_ranges, ts_solve"`;
   `python lbr.py sanity` (fold-victim must read **+75.00** exactly — the LBR is correct);
   `python slumbot_hu.py test` (3 verbose hands vs Slumbot — needs network).
-- **Non-determinism / caveats:** Slumbot play is live + noisy — **±~27 bb/100 at 20k hands, ±~55
-  at 5k**; report DIRECTION not precision. Current level **-40 ±27 vs Slumbot**. `USE_3BP`
-  defaults OFF (A/B-proven: ON -59.5 / OFF -40.3, net -19); set `HU_3BP=1` to re-enable. The FULL-SPR
-  (200bb) SRP TexasSolver tree OOMs a 31GB box (~20GB, watchdog-killed) — solve at 100bb.
+- **Non-determinism / caveats:** Slumbot play is live + noisy — **±~27 bb/100 at 20k hands, ±~9 at
+  200k**; report DIRECTION not precision, and ALWAYS run a PAIRED baseline (the old "-40" was a lucky
+  20k sample; a fresh 102k v3 baseline read **-59.65 ±11.78**). Current level **~-56 to -60 vs Slumbot**
+  (v3 heuristic and the v4 finer-bucket card are statistically TIED: v4 -56.05 ±8.48 over 200k). This
+  is the readable-card ceiling (D8). `USE_3BP` defaults OFF (A/B: ON -59.5 / OFF -40.3; set `HU_3BP=1`).
+  `USE_V4` defaults OFF (set `HU_V4=1` for the finer-bucket flop+turn card). The FULL-SPR (200bb) SRP
+  TexasSolver tree OOMs a 31GB box (~20GB, watchdog-killed) — solve at 100bb.
 
 ## 6c. Where to start reading
 `POKER_HANDOFF.md` (full project state, file map, results, next steps — §Durable Knowledge +
