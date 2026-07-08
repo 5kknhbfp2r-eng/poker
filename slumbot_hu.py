@@ -237,35 +237,40 @@ def _v4_sample(dist, m, order):
     return max(order, key=lambda t: dist.get(t, 0.0))
 
 
-def _v4_flop(hole, board, tex, is_btn, facing, nb, to_call, pot,
+def _v4_post(street, hole, board, tex, is_btn, facing, nb, to_call, pot,
              my_street, slbt, allin_target, raise_to):
-    """v4 FLOP decision from the aggregated solver rules, or None to fall back to v3.
-    Buckets the hero hand by equity-vs-the-arriving-range (the axis the solver splits
-    on) and samples the solved action distribution for that (family,role,ctx,tex,bucket).
+    """v4 FLOP or TURN decision from the aggregated solver rules, or None to fall back
+    to v3. Buckets the hero hand by equity-vs-the-arriving-range (the axis the solver
+    splits on) and samples the solved distribution for (family,role,street,ctx,tex,bucket).
 
-    The rules cover only the nodes we actually solved: a single-raised (srp) or one-
-    3-bet (3bp) pot, hero either LEADING (first to act) or DEFENDING a ~33% FIRST bet.
-    Anything outside that -- 4-bet+ pots, a RAISE of our own bet, or a large bet the
-    33%-solved frequencies don't fit -- returns None so the v3 price-aware logic runs
-    (fixes review findings A/B/C: the face cells must not be applied off-node)."""
+    The rules cover only the nodes we actually solved: a single-raised (srp) or one-3-bet
+    (3bp) pot, hero LEADING (first to act) or DEFENDING a FIRST bet at the solved size
+    (33% flop / 66% turn). Anything outside -- 4-bet+ pots, a RAISE of our own bet, or a
+    bet larger than the solved size -- returns None so the v3 price-aware logic runs
+    (findings A/B/C: face cells must not be applied off-node)."""
     family = "srp" if nb == 1 else "3bp" if nb == 2 else None
     if family is None:
         return None
     if facing:
-        # face cells were aggregated ONLY from defending a ~33% first bet. Do not
-        # apply them to a raise of our own bet (my_street>0) or to a big bet.
+        # face cells were aggregated ONLY from defending the solved FIRST bet size.
+        # Don't apply them to a raise of our own bet (my_street>0) or a bigger bet.
         price = to_call / (pot + to_call) if (pot + to_call) else 1.0
-        if my_street > 0 or price > 0.36:
+        if my_street > 0 or price > (0.36 if street == "flop" else 0.45):
             return None
     role = "ip" if is_btn else "oop"
     ctx = "face" if facing else "lead"
     e, dl = hu_buckets.bucket(hole, board, family, is_btn)
-    cell = (_v4_rules().get(family, {}).get(role, {}).get(ctx, {})
+    cell = (_v4_rules().get(family, {}).get(role, {}).get(street, {}).get(ctx, {})
             .get(_v4_texbucket(tex), {}).get(hu_buckets.bkey(e, dl)))
     if not cell or cell.get("w", 0.0) < V4_MIN_W:
         return None
-    order = ("f", "c", "r", "ai") if facing else ("x", "bs", "bb", "ai")
-    tok = _v4_sample(cell, _mix(hole, board, 91), order)
+    if facing:
+        order = ("f", "c", "r", "ai")
+    elif street == "flop":
+        order = ("x", "bs", "bb", "ai")
+    else:
+        order = ("x", "bt", "ai")
+    tok = _v4_sample(cell, _mix(hole, board, 91 if street == "flop" else 92), order)
     if tok == "x":
         return ("k",)
     if tok == "c":
@@ -278,7 +283,9 @@ def _v4_flop(hole, board, tex, is_btn, facing, nb, to_call, pot,
         return raise_to(my_street + round(0.33 * pot))
     if tok == "bb":
         return raise_to(my_street + round(0.75 * pot))
-    # "r": raise to the solver's flop raise size (60% pot; fixes finding D)
+    if tok == "bt":
+        return raise_to(my_street + round(0.66 * pot))     # turn: single 66% barrel
+    # "r": raise to the solver's raise size (60% pot; finding D)
     return raise_to(slbt + round(0.6 * (pot + to_call)))
 
 
@@ -347,10 +354,11 @@ def hu_decide(hole_l, board_l, a, client_pos, rng):
     gs = 4 <= outs < 8                         # gutshot
     tex = _texture(board) if len(board) >= 3 else None
 
-    # ---- v4 FLOP (solver-faithful, finer equity buckets; turn/river stay v3) ----
-    if USE_V4 and st == 1 and tex is not None:
-        d = _v4_flop(hole, board, tex, is_btn, facing, a.get("n_bets_pre", 0),
-                     to_call, pot, my_street, slbt, allin_target, raise_to)
+    # ---- v4 FLOP+TURN (solver-faithful, finer equity buckets; river stays v3) ----
+    if USE_V4 and st in (1, 2) and tex is not None:
+        d = _v4_post("flop" if st == 1 else "turn", hole, board, tex, is_btn, facing,
+                     a.get("n_bets_pre", 0), to_call, pot, my_street, slbt,
+                     allin_target, raise_to)
         if d is not None:
             return d
 
