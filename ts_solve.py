@@ -30,7 +30,8 @@ TSDIR = r"C:/Users/explo/claude2/ts/TexasSolver-v0.2.0-Windows"
 TS = os.path.join(TSDIR, "console_solver.exe")
 _SCRATCH = r"C:/Users/explo/AppData/Local/Temp/claude/C--Users-explo-claude2-poker/1948959d-9cca-48eb-a289-bc8e47cebe85/scratchpad"
 FAMILY = os.environ.get("TS_FAMILY", "3bp")
-WORK = os.path.join(_SCRATCH, f"ts_{FAMILY}")
+DUMP_ROUNDS = int(os.environ.get("TS_DUMP_ROUNDS", "2"))   # 2 = flop+turn; 3 = +river
+WORK = os.environ.get("TS_WORK") or os.path.join(_SCRATCH, f"ts_{FAMILY}")
 AGG = os.path.join(WORK, "agg.jsonl")
 
 if FAMILY == "srp":
@@ -134,7 +135,7 @@ set_max_iteration 250
 set_print_interval 100
 set_use_isomorphism 1
 start_solve
-set_dump_rounds 2
+set_dump_rounds {dump_rounds}
 dump_result {out}
 """
 
@@ -160,7 +161,8 @@ def solve_board(board, tag):
     with open(pfile, "w") as f:
         f.write(PARAMS.format(pot=POT, stack=STACK, board=board_str(board),
                               oop=rng_str(bb_3bet_range()),
-                              ip=rng_str(btn_call_arrival()), out=ofile))
+                              ip=rng_str(btn_call_arrival()), out=ofile,
+                              dump_rounds=DUMP_ROUNDS))
     t0 = time.time()
     p = subprocess.Popen([TS, "--input_file", pfile], cwd=TSDIR,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
