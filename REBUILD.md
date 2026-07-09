@@ -91,6 +91,12 @@ optimistic — see POKER_HANDOFF.md §4):
   dir hardcoded as `OLD` in `v4_aggregate.py` (3 GB, NOT in git; regenerate via
   `ts_solve.py sweep` for both `TS_FAMILY=3bp` and `srp` if that scratch is gone). MUST match
   `hu_buckets.BUCKET_ITERS` (200) — buckets are computed identically at aggregation and play.
+- **Real-time river solver (v5, poker.3 — THE plateau-beater, D9):** `slumbot_hu._v5_river_live`,
+  enable with `HU_RTR=1` (defaults OFF). At hero's NON-facing river decision it solves the ACTUAL
+  river subgame live via TexasSolver (~5s/decision) and plays the solved action; any error/timeout
+  falls back to v3. REQUIRES the TexasSolver binary (below) + network (Slumbot). No new deps (stdlib
+  + subprocess). `river_build.py` = offline river spot-collector + isolated-solve infra (reference /
+  the walk_turn reach machinery reused by the live solver). Measured RTR -38.83 vs control -63.35.
 - **TexasSolver** (external binary, ~41MB, NOT in git): download **v0.2.0** Windows zip from
   `https://github.com/bupticybee/TexasSolver/releases/tag/v0.2.0`, unzip so that
   `console_solver.exe` lives at `C:/Users/explo/claude2/ts/TexasSolver-v0.2.0-Windows/`
@@ -99,8 +105,8 @@ optimistic — see POKER_HANDOFF.md §4):
   their server). HU strategy solves at effective 100bb (`ts_solve.py`); SB opens 2.25x. LBR seeds
   are the hand index (paired across versions). `hu_ranges` targets: SB open 87%, BB defend 77% /
   3-bet 18% (`python hu_ranges.py` prints aggregates).
-- **Verify:** `python -c "import slumbot_hu, lbr, hu_ranges, ts_solve"`;
-  `python lbr.py sanity` (fold-victim must read **+75.00** exactly — the LBR is correct);
+- **Verify:** `python -c "import slumbot_hu, lbr, hu_ranges, ts_solve, hu_buckets, v4_aggregate, river_build"`;
+  `python hu_buckets.py` (self-test ALL PASS); `python lbr.py sanity` (fold-victim must read **+75.00** exactly);
   `python slumbot_hu.py test` (3 verbose hands vs Slumbot — needs network).
 - **Non-determinism / caveats:** Slumbot play is live + noisy — **±~27 bb/100 at 20k hands, ±~9 at
   200k**; report DIRECTION not precision, and ALWAYS run a PAIRED baseline (the old "-40" was a lucky
