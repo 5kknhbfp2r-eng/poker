@@ -106,7 +106,9 @@ optimistic — see POKER_HANDOFF.md §4):
   200k**; report DIRECTION not precision, and ALWAYS run a PAIRED baseline (the old "-40" was a lucky
   20k sample; a fresh 102k v3 baseline read **-59.65 ±11.78**). Current level **~-56 to -60 vs Slumbot**
   (v3 heuristic and the v4 finer-bucket card are statistically TIED: v4 -56.05 ±8.48 over 200k). This
-  is the readable-card ceiling (D8). `USE_3BP` defaults OFF (A/B: ON -59.5 / OFF -40.3; set `HU_3BP=1`).
+  is the readable-card ceiling (D8). **REAL-TIME RIVER solving BEATS it: RTR -38.83 ±14.09 vs control
+  -63.35 ±9.95, +24.5 SIGNIFICANT (D9); `HU_RTR=1`, needs the TexasSolver binary + network.**
+  `USE_3BP` defaults OFF (A/B: ON -59.5 / OFF -40.3; set `HU_3BP=1`).
   `USE_V4` defaults OFF (set `HU_V4=1` for the finer-bucket flop+turn card). The FULL-SPR (200bb) SRP
   TexasSolver tree OOMs a 31GB box (~20GB, watchdog-killed) — solve at 100bb.
 

@@ -190,33 +190,56 @@ vocabulary so solver content can help. Files (all committed, stdlib):
   v4 kept as `HU_V4=1` opt-in (default OFF; statistically == v3, more complex/slower -> not worth
   defaulting on for Slumbot, but the more GTO-faithful content may help vs weaker humans, untested).
 
+## D9. REAL-TIME SOLVING BREAKTHROUGH (poker.3) — the plateau-beater
+Every READABLE approach (v3, v4, finer buckets, turn alignment) plateaus ~-56 (D8). SOLVING THE EXACT
+RIVER SPOT LIVE beats it decisively. `slumbot_hu._v5_river_live` (`HU_RTR=1`): at hero's NON-facing
+river decision, solve the actual river subgame with TexasSolver (~5s) vs the pot-type arrival ranges,
+play the solved action; any error/timeout -> v3 fallback (bulletproof). MEASURED (paired same-session):
+**RTR (v4+real-time river) -38.83 ±14.09 (70k) vs control (v4, v3 river) -63.35 ±9.95 (140k) ->
++24.5 ±17.2 bb/100, SIGNIFICANT.** First measured beat of the ~-56 plateau; lands in the predicted
+~-35/-40 real-time range. This is v1 only (river NON-facing, UNNARROWED ranges, one street) -> big headroom.
+- **VALIDATED DIRECTION (the path toward -20):** (1) real-time solve FACING river decisions too
+  (bluff-catch; the `sd-they-bet` rows still bleed most); (2) extend live-solving to the TURN -- swap to
+  the leaner engine **b-inary/postflop-solver** (Pio-grade, ~5x faster, 2-4x less RAM; turn subgames fit
+  31GB -- see OSS_SOLVERS.md); (3) NARROW ranges by action history (forward-sim our own strategy for our
+  range; blueprint for villain) instead of unnarrowed preflop ranges.
+- **REFRAME (settled w/ user):** real-time solving == "the arbitrarily-large GTO document computed ON
+  DEMAND" -- the tractable way to realize as-much-content-as-needed without producing/storing the full
+  ~TB solve. Honest ceiling on 31GB ~-30/-40 (can't solve the FLOP live fast enough + range-est error).
+- **DEAD END (OSS_SOLVERS.md, verified by trying):** downloadable pretrained pro bots are blocked --
+  DyypHoldem's nets are GONE (LFS 410), DeepHoldem never released them, the community Drive is dead;
+  DecisionHoldem is Baidu-only + unverified 31GB RAM. Training a Slumbot-class bot needs ~700GB RAM.
+  So real-time solving (in our control) is the path, NOT adopting an open bot.
+
 ---
 # §CURRENT STATE / IN-PROGRESS (rewritten each session)
 
-- **Branch `poker.3`** off `main` @ `poker.2`. Steps `poker.3.1`..`3.9` committed (baseline lock;
-  `hu_buckets.py`; re-aggregate; wire `USE_V4` flop + 5 review fixes; ITERS->200; REBUILD docs;
-  handoff verdict; TURN extension; 2 turn-review fixes) + a pending doc commit `.10`. Core sim (D2)
-  untouched, still green. **v4 arc COMPLETE and measured — ready to LAND as `poker.3`.**
-- **DECISIVE RESULT (D8): complete flop+turn v4 = -56.05 ±8.48 vs v3 baseline -59.65 ±11.78
-  (paired 200k/102k, same night) -> +3.6 ±14.5, NOT significant = v4 TIES v3.** The readable-card
-  ceiling vs Slumbot is ~-56 (the old -40 was a lucky 20k sample). Finer buckets + solver-faithful
-  flop+turn alignment do NOT beat the heuristic. STOP chasing the Slumbot number for a card.
-- `USE_V4` and `USE_3BP` both default OFF. v4 is an opt-in (`HU_V4=1`); ~= v3 vs Slumbot.
-- Overnight logs: `<scratch>/slum_v4_on.jsonl`, `slum_v3_base.jsonl` (analyze with `_scratch_analyze.py`).
+- **Branch `poker.3`** off `main` @ `poker.2`. Steps `poker.3.1`..`3.15` committed (v4 flop+turn arc;
+  OSS-solver research; real-time river solver). Core sim (D2) untouched, still green. Branch is large;
+  ready to LAND as `poker.3` when the user wants (v4 + real-time-river infra + research docs).
+- **HEADLINE (D9): REAL-TIME RIVER SOLVING BEAT THE PLATEAU — RTR (v4+live river) -38.83 ±14.09 (70k)
+  vs control (v4, heuristic river) -63.35 ±9.95 (140k) -> +24.5 ±17.2 bb/100, SIGNIFICANT.** First
+  measured beat of the ~-56 readable ceiling; the validated path toward -20. (D8: readable v4 == v3
+  ~-56, that arc is CLOSED; D9 opened the live-solving arc.)
+- Flags (all default OFF): `HU_RTR=1` real-time river (needs TexasSolver binary + network),
+  `HU_V4=1` flop+turn buckets, `HU_3BP=1` old coarse modules. `_v5_river_live` = river NON-facing only.
+- Overnight logs: `<scratch>/slum_rtr.jsonl` (RTR), `slum_v4ctrl.jsonl` (control); `_scratch_analyze.py`.
+- DyypHoldem code at `C:/Users/explo/claude2/dyypholdem` (models MISSING — dead end; D9 / OSS_SOLVERS.md).
 
-## START HERE (next session) — the v4/Slumbot arc is CLOSED; PIVOT
-1. Read: **this file** (esp. D4, D6, D8) → `GTO_CARD_PLAN.md` → `CLAUDE.md`.
-2. Confirm green: `python -c "import slumbot_hu, lbr, hu_ranges, ts_solve, hu_buckets, v4_aggregate"`;
-   `python run_cash.py --selftest`; `python hu_buckets.py`.
-3. **The decision the user faces (Slumbot-card path is proven futile — D8):**
-   (a) **Advance the 9max->HU × cash+tourney MATRIX** (GTO_CARD_PLAN Layers P/M/T): button-relative
-       preflop atlas, multiway heuristics, ICM overlay. Refereed by the FAST sim (`gto` bot, fields)
-       — higher value/hour vs the HUMANS the user actually plays. Recommended.
-   (b) **Write the strategy document** at the proven level (HU card + tagmem/tagmemt + charts).
-   (c) Try to squeeze v4 vs HUMANS (weaker than Slumbot) where GTO-faithful play might pay — but no
-       cheap referee exists (sim `gto` postflop is MDF-approx, not a true solve).
+## START HERE (next session) — EXTEND REAL-TIME SOLVING (the validated path to -20)
+1. Read: **this file** (esp. D8, D9) → `OSS_SOLVERS.md` → `GTO_CARD_PLAN.md` → `CLAUDE.md`.
+2. Confirm green: `python -c "import slumbot_hu, hu_buckets, v4_aggregate, river_build"`; `run_cash.py --selftest`.
+3. Real-time river v1 works (`_v5_river_live`, +24.5 vs control). EXTEND, in leverage order:
+   (a) **FACING river decisions** (bluff-catch) — solve + navigate to hero's node facing a bet (needs
+       off-tree bet-size mapping to nearest solved size); the `sd-they-bet` rows bleed most.
+   (b) **Real-time TURN** — swap TexasSolver -> **b-inary/postflop-solver** (Rust, Pio-grade, fits 31GB
+       for turn subgames; OSS_SOLVERS.md). Needs a thin CLI/PyO3 wrapper + turn range-tracking.
+   (c) **Range narrowing** — forward-sim our own strategy for our arriving range; blueprint for villain
+       (v1 uses UNNARROWED preflop ranges — crude; narrowing should add more).
+   Measure each PAIRED same-session vs a control. Honest ceiling ~-30/-40 (FLOP unsolvable live + range est).
 
-DO NOT: claim a card can beat Slumbot/GTO (D6.1-2, D8 — CONFIRMED at ~-56 over 300k paired hands);
-compare a new arm to a STALE baseline (D8 — the -40 was a lucky sample; always run a PAIRED baseline);
-run the FULL-SPR SRP solve on 31GB (OOM/crash — D6); trust LBR for keep/revert (D6, D8); expect fine
-per-tweak Slumbot verdicts (D6.4); flip USE_3BP/USE_V4 defaults silently; run `crushT2` (hangs).
+DO NOT: claim a READABLE card/document beats Slumbot (D8/D9 — ~-56 ceiling; the WIN was real-time
+SOLVING, not a bigger doc); compare a new arm to a STALE baseline (always run a PAIRED same-session
+control — D8); re-attempt DyypHoldem (nets gone) or train a bot (~700GB RAM) — D9/OSS_SOLVERS.md; run
+the FULL-SPR SRP solve on 31GB (OOM — D6); trust LBR for keep/revert (D6, D8); flip HU_V4/HU_RTR/HU_3BP
+defaults silently; run `crushT2` (hangs).
