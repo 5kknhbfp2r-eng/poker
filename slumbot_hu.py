@@ -53,6 +53,8 @@ with open("preflop_ranking_cache.json") as _f:
 import hero  # noqa: E402
 import hu_ranges  # noqa: E402  (chart-based preflop, Layer P)
 import hu_buckets  # noqa: E402  (v4 finer equity-vs-range buckets, Layer S)
+import subprocess  # noqa: E402  (real-time river solver)
+import tempfile  # noqa: E402
 
 HOST = "https://slumbot.com/api"
 NUM_STREETS = 4
@@ -289,6 +291,121 @@ def _v4_post(street, hole, board, tex, is_btn, facing, nb, to_call, pot,
     return raise_to(slbt + round(0.6 * (pot + to_call)))
 
 
+# ---------------------------------------------------------------------------
+# Real-time RIVER solver (v5): solve the ACTUAL river spot live instead of a
+# bucketed lookup -- the machine analog of a pro interpolating to the exact
+# situation. v1 handles hero's NON-facing river decisions (lead / stab), solved
+# against the pot-type arrival ranges. Any error/timeout -> None -> v3 fallback,
+# so it can only help or be neutral, never crash. Set HU_RTR=1 to enable.
+USE_RTR = os.environ.get("HU_RTR") == "1"
+_TS = r"C:/Users/explo/claude2/ts/TexasSolver-v0.2.0-Windows/console_solver.exe"
+_TSDIR = r"C:/Users/explo/claude2/ts/TexasSolver-v0.2.0-Windows"
+_RTR_TMP = os.path.join(tempfile.gettempdir(), "hu_rtr")
+_RTR_CTR = [0]
+_RTR_RNG = {}
+
+_RIVER_PARAMS = """set_pot {pot}
+set_effective_stack {stack}
+set_board {board}
+set_range_oop {oop}
+set_range_ip {ip}
+set_bet_sizes oop,river,bet,75
+set_bet_sizes ip,river,bet,75
+set_bet_sizes oop,river,raise,60
+set_bet_sizes ip,river,raise,60
+set_bet_sizes oop,river,allin
+set_bet_sizes ip,river,allin
+set_allin_threshold 0.67
+set_raise_limit 2
+build_tree
+set_thread_num 3
+set_accuracy 0.5
+set_max_iteration 120
+set_use_isomorphism 1
+start_solve
+set_dump_rounds 1
+dump_result {out}
+"""
+
+
+def _river_ranges(family):
+    if family not in _RTR_RNG:
+        if family == "srp":
+            oop, ip = hu_buckets._bb_flat_arrival(), hu_buckets._btn_open()
+        else:
+            oop, ip = hu_buckets._bb_3bet(), hu_buckets._btn_call_arrival()
+        s = lambda d: ",".join(f"{c}:{f:.3f}" for c, f in sorted(d.items()) if f > 0.001)
+        _RTR_RNG[family] = (s(oop), s(ip))
+    return _RTR_RNG[family]
+
+
+def _v5_river_live(hole, board, is_btn, facing, nb, pot, my_stack, my_street, raise_to,
+                   allin_target):
+    """Solve the live river; return hero's sampled action, or None to fall back to v3."""
+    if facing or len(board) != 5:
+        return None
+    family = "srp" if nb == 1 else "3bp" if nb >= 2 else None
+    if family is None:
+        return None
+    pot_bb = round(pot / 100.0, 1)
+    stack_bb = round(my_stack / 100.0, 1)
+    if stack_bb < 1.0 or pot_bb < 1.0:
+        return None
+    oop_s, ip_s = _river_ranges(family)
+    board5 = ",".join(poker_sim.card_str(c) for c in board)
+    os.makedirs(_RTR_TMP, exist_ok=True)
+    n = _RTR_CTR[0]; _RTR_CTR[0] += 1
+    tag = f"{os.getpid()}_{threading.get_ident()}_{n}"
+    pf = os.path.join(_RTR_TMP, f"p_{tag}.txt")
+    out = os.path.join(_RTR_TMP, f"o_{tag}.json")
+    with open(pf, "w") as f:
+        f.write(_RIVER_PARAMS.format(pot=pot_bb, stack=stack_bb, board=board5,
+                                     oop=oop_s, ip=ip_s, out=out))
+    try:
+        subprocess.run([_TS, "--input_file", pf], cwd=_TSDIR, timeout=25,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        d = json.load(open(out))
+    except Exception:
+        return None
+    finally:
+        for p in (pf, out):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    # hero's decision node: OOP acts at the root; IP acts after OOP checks.
+    node = d
+    if is_btn:
+        node = None
+        for k, v in (d.get("childrens") or {}).items():
+            if k.startswith("CHECK"):
+                node = v; break
+        if node is None:
+            return None
+    strat = node.get("strategy") or {}
+    acts = strat.get("actions") or []
+    per = strat.get("strategy") or {}
+    cs0, cs1 = poker_sim.card_str(hole[0]), poker_sim.card_str(hole[1])
+    probs = per.get(cs0 + cs1) or per.get(cs1 + cs0)
+    if not probs:
+        return None
+    m = _mix(hole, board, 93)
+    acc = 0.0
+    tok = acts[-1]
+    for a, p in zip(acts, probs):
+        acc += p
+        if m < acc:
+            tok = a; break
+    v = tok.split()[0]
+    if v == "CHECK":
+        return ("k",)
+    if v == "ALLIN":
+        return raise_to(allin_target)
+    if v == "BET":
+        return raise_to(my_street + round(0.75 * pot))
+    return None
+
+
 def hu_decide(hole_l, board_l, a, client_pos, rng):
     """Return one of: ('f',), ('k',), ('c',), ('b', street_total_target)."""
     st = a["st"]
@@ -359,6 +476,13 @@ def hu_decide(hole_l, board_l, a, client_pos, rng):
         d = _v4_post("flop" if st == 1 else "turn", hole, board, tex, is_btn, facing,
                      a.get("n_bets_pre", 0), to_call, pot, my_street, slbt,
                      allin_target, raise_to)
+        if d is not None:
+            return d
+
+    # ---- v5 REAL-TIME RIVER (solve the live spot; None -> v3 fallback) ----
+    if USE_RTR and st == 3 and not facing:
+        d = _v5_river_live(hole, board, is_btn, facing, a.get("n_bets_pre", 0),
+                           pot, my_stack, my_street, raise_to, allin_target)
         if d is not None:
             return d
 
