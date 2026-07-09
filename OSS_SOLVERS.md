@@ -442,3 +442,26 @@ Net: it runs on your hardware without a cluster, but the sources provide zero ev
 
 - **slumbot2017 (Eric G. Jackson) â€” earlier Slumbot codebase** — holds=False: slumbot2017 (Eric G. Jackson) is open-source AND realistically usable on 31GB RAM / RTX 5070 to reach ~pro/Slumbot level without a cluster.
   - Open-source is confirmed (MIT-licensed public C++ repo, github.com/ericgjackson/slumbot2017; GitHub API shows spdx_id=MIT, C++, last push 2019). But the second half fails, so the conjunction does not hold. (1) It is CPU tabular abstraction CFR (CFR+/MCCFR) with ZERO CUDA/GPU source files in the entire git tree â€” the RTX 5070 provides no benefit and would sit idle. (2) No pre-trained weights ship; you must train the blueprint from scratch (must-train). (3) The 2017 repo is a bare artifact: README is 13 bytes (title only), no build/usage/hardware docs; the author's own documented successor is slumbot2019, whose README lists 'Disk-Based CFR+' as TODO. (4) Scale is off by ~2 orders of magnitude: the real Slumbot strategy was computed with ~250,000 core-hours and ~2 TB RAM (per GTO Wizard citing the system's figures); 31 GB is ~1.5% of that. Reaching genuine near-Slumbot strength requires a fine card abstraction whose regret/strategy tables vastly exceed 31 GB RAM. The claim's own fields (must-train, 'not consumer-scale for full strength', no pre-trained model) are accurate and support holds=false. Sources: https://github.com/ericgjackson/slumbot2017 (MIT, empty README), https://github.com/ericgjackson/slumbot2019 (README: CFR+/MCCFR, no pretrained, Disk-Based CFR+ TODO), https://blog.gtowizard.com/crushing-a-top-hunl-poker-bot/ (~250k core-hours, ~2TB RAM).
+
+---
+
+## ⚠️ DOWNLOAD REALITY CHECK (2026-07-08, actually attempted)
+
+The research above said DyypHoldem "ships downloadable pretrained nets." **FALSE as of 2026-07-08 — verified by attempting the download:**
+
+- **DyypHoldem** (`lucky72s/dyypholdem`) — cloned OK (code, 7.4M) but the Git-LFS pretrained nets
+  **error `[410] Object does not exist on the server`** (e.g. `data/models/flop/final_cpu.tar`,
+  192 MB). The LFS storage is dead. Code is at `C:/Users/explo/claude2/dyypholdem` (models missing).
+- **DeepHoldem** (`happypepper/DeepHoldem`, the upstream source) — README: *"the counterfactual value
+  networks are not included as part of this release, you will need to generate them yourself."* Only
+  the preflop aux net ships.
+- **The one community model share** (DeepHoldem issue #28, comment 689021950, IgnacioBolivar, 2020) was
+  a **permission-restricted Google Drive** (`drive.google.com/file/d/1k5EiO-lkrerf2B3EGZbS...`) that
+  multiple people reported they **could not download** ("access right"). Almost certainly dead now.
+
+**Conclusion: DyypHoldem = DEAD END for a turnkey run** (no obtainable models; training the CFV nets
+is cluster-scale, infeasible on 31GB). The remaining "download a pretrained bot" option is
+**DecisionHoldem** (ships a blueprint, but **Baidu-only** download + **unverified 31GB RAM**). Net:
+the "just run an open pretrained pro bot" avenue is largely BLOCKED. The reliable, in-our-control
+lever is the **postflop-solver engine swap -> real-time TURN solving** (validated tonight by the RTR
+river test).
