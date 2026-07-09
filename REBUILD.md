@@ -83,6 +83,20 @@ optimistic — see POKER_HANDOFF.md §4):
 - **Files (all committed, stdlib):** `slumbot_hu.py` (HU strategy + Slumbot harness),
   `lbr.py` (Local Best-Response exploiter), `ts_solve.py` (TexasSolver console pipeline),
   `hu_ranges.py` (verified 169-class HU preflop charts). Docs: `GTO_CARD_PLAN.md`.
+- **v4 finer-bucket flop layer (poker.3):** `hu_buckets.py` (equity-vs-range 8-octile x
+  draw-flag bucketer; `python hu_buckets.py` self-tests), `v4_aggregate.py` (re-buckets the
+  surviving TexasSolver dumps into `hu_rules_v4.json`), `hu_rules_v4.json` (committed rule
+  table, ~20KB). Enable at play with `HU_V4=1` (defaults OFF). REBUILD `hu_rules_v4.json`:
+  `python v4_aggregate.py` — reads the raw `out_*.json` solver dumps from the poker.2 scratch
+  dir hardcoded as `OLD` in `v4_aggregate.py` (3 GB, NOT in git; regenerate via
+  `ts_solve.py sweep` for both `TS_FAMILY=3bp` and `srp` if that scratch is gone). MUST match
+  `hu_buckets.BUCKET_ITERS` (200) — buckets are computed identically at aggregation and play.
+- **Real-time river solver (v5, poker.3 — THE plateau-beater, D9):** `slumbot_hu._v5_river_live`,
+  enable with `HU_RTR=1` (defaults OFF). At hero's NON-facing river decision it solves the ACTUAL
+  river subgame live via TexasSolver (~5s/decision) and plays the solved action; any error/timeout
+  falls back to v3. REQUIRES the TexasSolver binary (below) + network (Slumbot). No new deps (stdlib
+  + subprocess). `river_build.py` = offline river spot-collector + isolated-solve infra (reference /
+  the walk_turn reach machinery reused by the live solver). Measured RTR -38.83 vs control -63.35.
 - **TexasSolver** (external binary, ~41MB, NOT in git): download **v0.2.0** Windows zip from
   `https://github.com/bupticybee/TexasSolver/releases/tag/v0.2.0`, unzip so that
   `console_solver.exe` lives at `C:/Users/explo/claude2/ts/TexasSolver-v0.2.0-Windows/`
@@ -91,13 +105,18 @@ optimistic — see POKER_HANDOFF.md §4):
   their server). HU strategy solves at effective 100bb (`ts_solve.py`); SB opens 2.25x. LBR seeds
   are the hand index (paired across versions). `hu_ranges` targets: SB open 87%, BB defend 77% /
   3-bet 18% (`python hu_ranges.py` prints aggregates).
-- **Verify:** `python -c "import slumbot_hu, lbr, hu_ranges, ts_solve"`;
-  `python lbr.py sanity` (fold-victim must read **+75.00** exactly — the LBR is correct);
+- **Verify:** `python -c "import slumbot_hu, lbr, hu_ranges, ts_solve, hu_buckets, v4_aggregate, river_build"`;
+  `python hu_buckets.py` (self-test ALL PASS); `python lbr.py sanity` (fold-victim must read **+75.00** exactly);
   `python slumbot_hu.py test` (3 verbose hands vs Slumbot — needs network).
-- **Non-determinism / caveats:** Slumbot play is live + noisy — **±~27 bb/100 at 20k hands, ±~55
-  at 5k**; report DIRECTION not precision. Current level **-40 ±27 vs Slumbot**. `USE_3BP`
-  defaults ON but OFF is better (A/B: ON -59.5 / OFF -40.3); set `HU_3BP_OFF=1`. The FULL-SPR
-  (200bb) SRP TexasSolver tree OOMs a 31GB box (~20GB, watchdog-killed) — solve at 100bb.
+- **Non-determinism / caveats:** Slumbot play is live + noisy — **±~27 bb/100 at 20k hands, ±~9 at
+  200k**; report DIRECTION not precision, and ALWAYS run a PAIRED baseline (the old "-40" was a lucky
+  20k sample; a fresh 102k v3 baseline read **-59.65 ±11.78**). Current level **~-56 to -60 vs Slumbot**
+  (v3 heuristic and the v4 finer-bucket card are statistically TIED: v4 -56.05 ±8.48 over 200k). This
+  is the readable-card ceiling (D8). **REAL-TIME RIVER solving BEATS it: RTR -38.83 ±14.09 vs control
+  -63.35 ±9.95, +24.5 SIGNIFICANT (D9); `HU_RTR=1`, needs the TexasSolver binary + network.**
+  `USE_3BP` defaults OFF (A/B: ON -59.5 / OFF -40.3; set `HU_3BP=1`).
+  `USE_V4` defaults OFF (set `HU_V4=1` for the finer-bucket flop+turn card). The FULL-SPR (200bb) SRP
+  TexasSolver tree OOMs a 31GB box (~20GB, watchdog-killed) — solve at 100bb.
 
 ## 6c. Where to start reading
 `POKER_HANDOFF.md` (full project state, file map, results, next steps — §Durable Knowledge +

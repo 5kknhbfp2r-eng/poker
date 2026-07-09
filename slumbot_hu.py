@@ -22,10 +22,29 @@ import urllib.request
 
 # LBR hooks: _MIX_FORCE lets the exploiter query "what would this strategy do at
 # mix value u" (to model the strategy as TRULY mixed rather than exploiting the
-# deterministic hash). HU_3BP_OFF=1 disables the solver-aligned 3BP modules so
-# their value can be measured on the fair metric.
+# deterministic hash).
 _MIX_FORCE = None
-USE_3BP = os.environ.get("HU_3BP_OFF") != "1"
+# The coarse 5-tier solver modules (SRP/3BP flop+turn) measured a NET -19 bb/100 vs
+# Slumbot (ON -59.5 vs OFF -40.3, 20k-each A/B, poker.2): 5 tiers range-average
+# combos the solver splits. DEFAULT OFF to lock the clean -40 baseline; set HU_3BP=1
+# to re-enable them for comparison. (v4 replaces them with finer equity buckets.)
+USE_3BP = os.environ.get("HU_3BP") == "1"
+
+# v4: solver-faithful FLOP play from hu_rules_v4.json, dispatched on the finer
+# hu_buckets vocabulary (equity-octile x draw). Set HU_V4=1 to enable. Turn/river
+# still use the v3 generic logic that produced the -40 baseline (clean single-var
+# test of "do finer buckets let flop solver content help?").
+USE_V4 = os.environ.get("HU_V4") == "1"
+V4_MIN_W = 8.0            # cells thinner than this fall back to v3 generic
+_V4_RULES = None
+
+
+def _v4_rules():
+    global _V4_RULES
+    if _V4_RULES is None:
+        with open("hu_rules_v4.json") as f:
+            _V4_RULES = json.load(f)
+    return _V4_RULES
 
 import poker_sim
 # prime the 169-class preflop ranking from the on-disk cache so hand_pctile works
@@ -33,6 +52,9 @@ with open("preflop_ranking_cache.json") as _f:
     poker_sim._PREFLOP_RANK_CACHE = [(c, e) for c, e in json.load(_f)]
 import hero  # noqa: E402
 import hu_ranges  # noqa: E402  (chart-based preflop, Layer P)
+import hu_buckets  # noqa: E402  (v4 finer equity-vs-range buckets, Layer S)
+import subprocess  # noqa: E402  (real-time river solver)
+import tempfile  # noqa: E402
 
 HOST = "https://slumbot.com/api"
 NUM_STREETS = 4
@@ -200,6 +222,190 @@ def _texture(cards_board):
     }
 
 
+def _v4_texbucket(tex):
+    return ("mono" if tex["mono"] else "paired" if tex["paired"]
+            else "wet" if (tex["twotone"] or tex["connected"]) else "dry")
+
+
+def _v4_sample(dist, m, order):
+    """Pick an action token from a distribution by cumulative deterministic mix m.
+    On rounding-residual mass, fall through to the MODAL listed token (never a
+    spurious all-in) -- fixes review finding E."""
+    acc = 0.0
+    for tok in order:
+        acc += dist.get(tok, 0.0)
+        if m < acc:
+            return tok
+    return max(order, key=lambda t: dist.get(t, 0.0))
+
+
+def _v4_post(street, hole, board, tex, is_btn, facing, nb, to_call, pot,
+             my_street, slbt, allin_target, raise_to):
+    """v4 FLOP or TURN decision from the aggregated solver rules, or None to fall back
+    to v3. Buckets the hero hand by equity-vs-the-arriving-range (the axis the solver
+    splits on) and samples the solved distribution for (family,role,street,ctx,tex,bucket).
+
+    The rules cover only the nodes we actually solved: a single-raised (srp) or one-3-bet
+    (3bp) pot, hero LEADING (first to act) or DEFENDING a FIRST bet at the solved size
+    (33% flop / 66% turn). Anything outside -- 4-bet+ pots, a RAISE of our own bet, or a
+    bet larger than the solved size -- returns None so the v3 price-aware logic runs
+    (findings A/B/C: face cells must not be applied off-node)."""
+    family = "srp" if nb == 1 else "3bp" if nb == 2 else None
+    if family is None:
+        return None
+    if facing:
+        # face cells were aggregated ONLY from defending the solved FIRST bet size.
+        # Don't apply them to a raise of our own bet (my_street>0) or a bigger bet.
+        price = to_call / (pot + to_call) if (pot + to_call) else 1.0
+        if my_street > 0 or price > (0.36 if street == "flop" else 0.34):
+            return None
+    role = "ip" if is_btn else "oop"
+    ctx = "face" if facing else "lead"
+    e, dl = hu_buckets.bucket(hole, board, family, is_btn)
+    cell = (_v4_rules().get(family, {}).get(role, {}).get(street, {}).get(ctx, {})
+            .get(_v4_texbucket(tex), {}).get(hu_buckets.bkey(e, dl)))
+    if not cell or cell.get("w", 0.0) < V4_MIN_W:
+        return None
+    if facing:
+        order = ("f", "c", "r", "ai")
+    elif street == "flop":
+        order = ("x", "bs", "bb", "ai")
+    else:
+        order = ("x", "bt", "ai")
+    tok = _v4_sample(cell, _mix(hole, board, 91 if street == "flop" else 92), order)
+    if tok == "x":
+        return ("k",)
+    if tok == "c":
+        return ("c",)
+    if tok == "f":
+        return ("f",)
+    if tok == "ai":
+        return raise_to(allin_target)
+    if tok == "bs":
+        return raise_to(my_street + round(0.33 * pot))
+    if tok == "bb":
+        return raise_to(my_street + round(0.75 * pot))
+    if tok == "bt":
+        return raise_to(my_street + round(0.66 * pot))     # turn: single 66% barrel
+    # "r": raise to the solver's raise size (60% pot; finding D)
+    return raise_to(slbt + round(0.6 * (pot + to_call)))
+
+
+# ---------------------------------------------------------------------------
+# Real-time RIVER solver (v5): solve the ACTUAL river spot live instead of a
+# bucketed lookup -- the machine analog of a pro interpolating to the exact
+# situation. v1 handles hero's NON-facing river decisions (lead / stab), solved
+# against the pot-type arrival ranges. Any error/timeout -> None -> v3 fallback,
+# so it can only help or be neutral, never crash. Set HU_RTR=1 to enable.
+USE_RTR = os.environ.get("HU_RTR") == "1"
+_TS = r"C:/Users/explo/claude2/ts/TexasSolver-v0.2.0-Windows/console_solver.exe"
+_TSDIR = r"C:/Users/explo/claude2/ts/TexasSolver-v0.2.0-Windows"
+_RTR_TMP = os.path.join(tempfile.gettempdir(), "hu_rtr")
+_RTR_CTR = [0]
+_RTR_RNG = {}
+
+_RIVER_PARAMS = """set_pot {pot}
+set_effective_stack {stack}
+set_board {board}
+set_range_oop {oop}
+set_range_ip {ip}
+set_bet_sizes oop,river,bet,75
+set_bet_sizes ip,river,bet,75
+set_bet_sizes oop,river,raise,60
+set_bet_sizes ip,river,raise,60
+set_bet_sizes oop,river,allin
+set_bet_sizes ip,river,allin
+set_allin_threshold 0.67
+set_raise_limit 2
+build_tree
+set_thread_num 3
+set_accuracy 0.5
+set_max_iteration 120
+set_use_isomorphism 1
+start_solve
+set_dump_rounds 1
+dump_result {out}
+"""
+
+
+def _river_ranges(family):
+    if family not in _RTR_RNG:
+        if family == "srp":
+            oop, ip = hu_buckets._bb_flat_arrival(), hu_buckets._btn_open()
+        else:
+            oop, ip = hu_buckets._bb_3bet(), hu_buckets._btn_call_arrival()
+        s = lambda d: ",".join(f"{c}:{f:.3f}" for c, f in sorted(d.items()) if f > 0.001)
+        _RTR_RNG[family] = (s(oop), s(ip))
+    return _RTR_RNG[family]
+
+
+def _v5_river_live(hole, board, is_btn, facing, nb, pot, my_stack, my_street, raise_to,
+                   allin_target):
+    """Solve the live river; return hero's sampled action, or None to fall back to v3."""
+    if facing or len(board) != 5:
+        return None
+    family = "srp" if nb == 1 else "3bp" if nb >= 2 else None
+    if family is None:
+        return None
+    pot_bb = round(pot / 100.0, 1)
+    stack_bb = round(my_stack / 100.0, 1)
+    if stack_bb < 1.0 or pot_bb < 1.0:
+        return None
+    oop_s, ip_s = _river_ranges(family)
+    board5 = ",".join(poker_sim.card_str(c) for c in board)
+    os.makedirs(_RTR_TMP, exist_ok=True)
+    n = _RTR_CTR[0]; _RTR_CTR[0] += 1
+    tag = f"{os.getpid()}_{threading.get_ident()}_{n}"
+    pf = os.path.join(_RTR_TMP, f"p_{tag}.txt")
+    out = os.path.join(_RTR_TMP, f"o_{tag}.json")
+    with open(pf, "w") as f:
+        f.write(_RIVER_PARAMS.format(pot=pot_bb, stack=stack_bb, board=board5,
+                                     oop=oop_s, ip=ip_s, out=out))
+    try:
+        subprocess.run([_TS, "--input_file", pf], cwd=_TSDIR, timeout=25,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        d = json.load(open(out))
+    except Exception:
+        return None
+    finally:
+        for p in (pf, out):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    # hero's decision node: OOP acts at the root; IP acts after OOP checks.
+    node = d
+    if is_btn:
+        node = None
+        for k, v in (d.get("childrens") or {}).items():
+            if k.startswith("CHECK"):
+                node = v; break
+        if node is None:
+            return None
+    strat = node.get("strategy") or {}
+    acts = strat.get("actions") or []
+    per = strat.get("strategy") or {}
+    cs0, cs1 = poker_sim.card_str(hole[0]), poker_sim.card_str(hole[1])
+    probs = per.get(cs0 + cs1) or per.get(cs1 + cs0)
+    if not probs:
+        return None
+    m = _mix(hole, board, 93)
+    acc = 0.0
+    tok = acts[-1]
+    for a, p in zip(acts, probs):
+        acc += p
+        if m < acc:
+            tok = a; break
+    v = tok.split()[0]
+    if v == "CHECK":
+        return ("k",)
+    if v == "ALLIN":
+        return raise_to(allin_target)
+    if v == "BET":
+        return raise_to(my_street + round(0.75 * pot))
+    return None
+
+
 def hu_decide(hole_l, board_l, a, client_pos, rng):
     """Return one of: ('f',), ('k',), ('c',), ('b', street_total_target)."""
     st = a["st"]
@@ -264,6 +470,21 @@ def hu_decide(hole_l, board_l, a, client_pos, rng):
     sd = outs >= 8                             # flush draw / OESD
     gs = 4 <= outs < 8                         # gutshot
     tex = _texture(board) if len(board) >= 3 else None
+
+    # ---- v4 FLOP+TURN (solver-faithful, finer equity buckets; river stays v3) ----
+    if USE_V4 and st in (1, 2) and tex is not None:
+        d = _v4_post("flop" if st == 1 else "turn", hole, board, tex, is_btn, facing,
+                     a.get("n_bets_pre", 0), to_call, pot, my_street, slbt,
+                     allin_target, raise_to)
+        if d is not None:
+            return d
+
+    # ---- v5 REAL-TIME RIVER (solve the live spot; None -> v3 fallback) ----
+    if USE_RTR and st == 3 and not facing:
+        d = _v5_river_live(hole, board, is_btn, facing, a.get("n_bets_pre", 0),
+                           pot, my_stack, my_street, raise_to, allin_target)
+        if d is not None:
+            return d
 
     # ---- SRP TURN MODULE (solver-aligned follow-through of the flop stab) ----
     if USE_3BP and a.get("n_bets_pre", 0) == 1 and st == 2 and tex is not None:
